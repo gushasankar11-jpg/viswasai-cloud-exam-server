@@ -9,6 +9,7 @@ const DATA_FILE = path.join(__dirname, 'viswasai_db.json');
 
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
 
 function loadDB() {
   try { if (fs.existsSync(DATA_FILE)) return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch (e) {}
@@ -52,7 +53,96 @@ function gradeAnswersForExam(exam, setName, answersMap) {
   return { total, maxMarks, right, wrong, unattempted, attemptedCount: right + wrong, bonusMarks, details };
 }
 
-app.get('/', (req, res) => res.json({ ok: true, service: 'Viswasai Cloud Exam Server' }));
+const PORTAL_UPLOADER_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Viswasai 1-Click Portal Uploader</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 28px; max-width: 440px; width: 100%; box-shadow: 0 20px 40px rgba(0,0,0,0.4); }
+    h1 { margin: 0 0 8px; font-size: 20px; color: #38bdf8; }
+    p { margin: 0 0 20px; font-size: 13px; color: #94a3b8; line-height: 1.5; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: #cbd5e1; }
+    input[type="password"], input[type="file"] { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; margin-bottom: 16px; font-size: 14px; }
+    button { width: 100%; padding: 12px; border: none; border-radius: 8px; background: #0284c7; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+    button:hover { background: #0369a1; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    #status { margin-top: 14px; font-size: 13px; min-height: 20px; }
+    .ok { color: #4ade80; }
+    .err { color: #f87171; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Viswasai 1-Click Portal Uploader</h1>
+    <p>No portal is published yet. Upload your exported <code>.html</code> portal file below to publish it live.</p>
+    <label for="adminPassword">Admin Password</label>
+    <input type="password" id="adminPassword" placeholder="Enter admin password" />
+    <label for="portalFile">Portal HTML File (.html)</label>
+    <input type="file" id="portalFile" accept=".html,.htm" />
+    <button id="publishBtn" onclick="publishPortal()">Publish Live Portal</button>
+    <div id="status"></div>
+  </div>
+  <script>
+    async function publishPortal() {
+      const pw = document.getElementById('adminPassword').value;
+      const fileInput = document.getElementById('portalFile');
+      const status = document.getElementById('status');
+      const btn = document.getElementById('publishBtn');
+      status.className = '';
+      if (!pw) { status.className = 'err'; status.textContent = 'Please enter the admin password.'; return; }
+      if (!fileInput.files || !fileInput.files[0]) { status.className = 'err'; status.textContent = 'Please select an .html file.'; return; }
+      btn.disabled = true;
+      status.textContent = 'Publishing portal...';
+      try {
+        const html = await fileInput.files[0].text();
+        const res = await fetch('/api/admin/publish-portal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ adminPassword: pw, html })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          status.className = 'err';
+          status.textContent = data.error || 'Failed to publish portal.';
+        } else {
+          status.className = 'ok';
+          status.textContent = 'Portal published! Reloading...';
+          setTimeout(() => window.location.reload(), 800);
+        }
+      } catch (e) {
+        status.className = 'err';
+        status.textContent = 'Network error: ' + e.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>`;
+
+app.get('/', (req, res) => {
+  const indexPath = path.join(__dirname, 'public', 'index.html');
+  if (fs.existsSync(indexPath)) return res.sendFile(indexPath);
+  res.type('html').send(PORTAL_UPLOADER_HTML);
+});
+
+app.post('/api/admin/publish-portal', (req, res) => {
+  const b = req.body || {};
+  if (b.adminPassword !== db.config.adminPassword) {
+    return res.status(401).json({ ok: false, error: 'Invalid admin password' });
+  }
+  if (!b.html || typeof b.html !== 'string') {
+    return res.status(400).json({ ok: false, error: 'HTML content required' });
+  }
+  const pubDir = path.join(__dirname, 'public');
+  if (!fs.existsSync(pubDir)) fs.mkdirSync(pubDir, { recursive: true });
+  fs.writeFileSync(path.join(pubDir, 'index.html'), b.html, 'utf8');
+  res.json({ ok: true, message: 'Portal published successfully', bytes: Buffer.byteLength(b.html, 'utf8') });
+});
+
 app.get('/api/health', (req, res) => {
   const now = Date.now();
   const onlineNow = Object.values(db.liveSessions).filter(s => now - (s.lastSeen || 0) < 25000).length;
@@ -170,6 +260,106 @@ function handleControl(req, res) {
 }
 app.post('/api/admin/control', handleControl);
 app.post('/api/live/control', handleControl);
+
+app.post('/api/admin/reset-academic-year', (req, res) => {
+  const b = req.body || {};
+  if (b.adminPassword !== undefined && b.adminPassword !== db.config.adminPassword) {
+    return res.status(401).json({ ok: false, error: 'Invalid admin password' });
+  }
+  const cleared = [];
+  if (b.results) { db.results = []; cleared.push('results'); }
+  if (b.liveSessions) { db.liveSessions = {}; db.liveCommands = {}; cleared.push('liveSessions'); }
+  if (b.practiceAttempts) { db.practiceAttempts = []; cleared.push('practiceAttempts'); }
+  if (b.students) { db.students = []; cleared.push('students'); }
+  if (b.exams) { db.exams = []; cleared.push('exams'); }
+  saveDB();
+  res.json({
+    ok: true,
+    cleared,
+    counts: {
+      students: db.students.length,
+      exams: db.exams.length,
+      results: db.results.length,
+      practiceAttempts: db.practiceAttempts.length,
+      liveSessions: Object.keys(db.liveSessions).length
+    }
+  });
+});
+
+app.post('/api/admin/request-student-data', (req, res) => {
+  const b = req.body || {};
+  if (b.adminPassword !== undefined && b.adminPassword !== db.config.adminPassword) {
+    return res.status(401).json({ ok: false, error: 'Invalid admin password' });
+  }
+  const key = b.sessionKey || b.studentId || b.targetId || '__ALL__';
+  db.liveCommands[key] = {
+    action: 'REQUEST_STUDENT_DATA',
+    requestedAt: Date.now(),
+    examCode: b.code ? String(b.code).toUpperCase() : undefined
+  };
+  res.json({ ok: true, target: key, command: db.liveCommands[key] });
+});
+
+app.post('/api/student/compact-sync', (req, res) => {
+  const b = req.body || {};
+  const nowIso = new Date().toISOString();
+  let syncedResults = 0, syncedAttempts = 0;
+
+  if (b.student && b.student.studentId) {
+    const idx = db.students.findIndex(x => String(x.studentId) === String(b.student.studentId));
+    if (idx >= 0) db.students[idx] = Object.assign({}, db.students[idx], b.student);
+    else db.students.push(b.student);
+  }
+
+  if (Array.isArray(b.results)) {
+    b.results.forEach(r => {
+      if (!r) return;
+      const item = Object.assign({}, r, { studentId: r.studentId || b.studentId, syncedAt: nowIso });
+      const idx = db.results.findIndex(x =>
+        String(x.code || '').toUpperCase() === String(item.code || '').toUpperCase() &&
+        String(x.studentId || x.studentName || '').toLowerCase() === String(item.studentId || item.studentName || '').toLowerCase()
+      );
+      if (idx >= 0) db.results[idx] = item;
+      else db.results.unshift(item);
+      syncedResults++;
+    });
+  }
+
+  if (Array.isArray(b.practiceAttempts)) {
+    b.practiceAttempts.forEach(a => {
+      if (!a) return;
+      const item = Object.assign({}, a, { studentId: a.studentId || b.studentId, syncedAt: nowIso });
+      const aid = item.attemptId || item.id;
+      if (aid) {
+        const idx = db.practiceAttempts.findIndex(x => (x.attemptId || x.id) === aid);
+        if (idx >= 0) db.practiceAttempts[idx] = item;
+        else db.practiceAttempts.push(item);
+      } else {
+        db.practiceAttempts.push(item);
+      }
+      syncedAttempts++;
+    });
+    if (db.practiceAttempts.length > 50000) db.practiceAttempts = db.practiceAttempts.slice(-50000);
+  }
+
+  if (b.liveSession && b.liveSession.code) {
+    const code = String(b.liveSession.code).toUpperCase();
+    const sid = String(b.liveSession.studentId || b.studentId || 'UNKNOWN');
+    const sessionKey = `${code}::${sid}`;
+    db.liveSessions[sessionKey] = Object.assign({}, db.liveSessions[sessionKey] || {}, b.liveSession, {
+      sessionKey, code, studentId: sid, lastSeen: Date.now()
+    });
+  }
+
+  saveDB();
+  res.json({
+    ok: true,
+    syncedAt: nowIso,
+    syncedResults,
+    syncedAttempts,
+    totals: { results: db.results.length, practiceAttempts: db.practiceAttempts.length }
+  });
+});
 
 app.post('/api/exams/:code/calculate', (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
