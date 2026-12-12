@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: viswasai-cloud-exam-server
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: STUDENT_PASS
+        value: vses#246
+      - key: ADMIN_PASS
+        value: VSES@Admin2026
